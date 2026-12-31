@@ -6,10 +6,6 @@ build-backend = "setuptools.build_meta"
 name = "erpnext-mcp"
 version = "0.1.0"
 description = "Comprehensive Python MCP server exposing ERPNext operations in business terms"
-authors = [
-[project]
-name = "erpnext-mcp"
-version = "0.1.0"
 requires-python = ">=3.8"
 keywords = ["erpnext", "frappe", "mcp", "erp", "business"]
 classifiers = [
@@ -26,9 +22,10 @@ classifiers = [
     "Topic :: Office/Business :: Financial",
 ]
 dependencies = [
-    "frappe-client>=0.1.0",
-    "mcp>=1.14.0",
+    "frappe-client>=0.1.0.dev0",
+    "mcp>=1.14.0,<2.0.0",
     "pydantic>=2.11.0",
+    "pydantic-settings>=2.0.0",
     "python-dotenv>=1.0.0",
     "uvicorn>=0.35.0",
     "httpx>=0.28.0",

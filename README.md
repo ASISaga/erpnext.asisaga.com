@@ -1,6 +1,6 @@
 # ERPNext MCP Server
 
-A comprehensive Python MCP (Model Context Protocol) server exposing all major ERPNext operations in business-friendly terms. Built using frappe-client under the hood and organized by domain modules.
+A Python MCP (Model Context Protocol) server exposing ERPNext data in business-friendly terms. The read-only MVP registers only read and search tools; legacy create/update operations remain in the source but are not available to MCP clients.
 
 ## Features
 
@@ -53,6 +53,9 @@ ERPNEXT_SERVER_PORT=8080
 ERPNEXT_LOG_LEVEL=INFO
 ```
 
+Configure the ERPNext username or API key with read-only permissions. The server
+does not verify or restrict permissions granted to the configured ERPNext account.
+
 ## Usage
 
 ### Running the MCP Server
@@ -65,6 +68,11 @@ erpnext-mcp
 
 ### Available Operations
 
+The lists below document legacy source operations as well as current reads.
+Only explicitly allowlisted read-only operations are registered in the MVP;
+write and generic report execution functions remain in the source but are not
+available to MCP clients.
+
 #### Accounting Operations
 
 - `create_sales_invoice(customer, items, posting_date, due_date)` - Create sales invoice
@@ -76,6 +84,7 @@ erpnext-mcp
 - `create_fiscal_year(year, year_start_date, year_end_date)` - Create fiscal year
 
 ##### Financial Reporting Operations
+- `read_finance_facts(source, company, from_date, to_date)` - Read Balance Sheet and Profit and Loss reports or submitted Budget records as sourced typed values
 - `get_financial_statements(company, report_type, from_date, to_date)` - Get financial reports (general)
 - `get_balance_sheet(company, from_date, to_date, periodicity)` - Get Balance Sheet report
 - `get_profit_and_loss(company, from_date, to_date, periodicity)` - Get Profit & Loss Statement

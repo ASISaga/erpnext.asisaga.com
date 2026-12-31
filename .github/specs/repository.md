@@ -1,139 +1,100 @@
-# BusinessInfinity Repository Specification
+# ERPNext MCP Repository Specification
 
 **Version**: 1.0.0  
 **Status**: Active  
-**Last Updated**: 2026-03-07
+**Last Updated**: 2026-12-31
 
 ## Overview
 
-BusinessInfinity is a lean Azure Functions application that delegates all agent orchestration, Service Bus communication, authentication, and deployment scaffolding to the **`aos-client-sdk`**. The application contains only business logic — expressed as workflow functions decorated with `@app.workflow`.
+`erpnext.asisaga.com` is a Python MCP server that reads ERPNext data. The MVP's
+registered tools are read-only; the server does not run agent orchestration or
+raise or publish business events.
 
 ## Scope
 
-- Repository role in the AOS ecosystem
-- Technology stack and coding patterns
-- Testing and validation workflows
-- Key design principles for agents and contributors
+- ERPNext MCP server, financial report facts, and source metadata
+- Read-only MVP tool registration and credential requirements
+- Tests and package validation
+- Boundaries with the external ingest runner and ERPNext
 
 ## Repository Role
 
 | Concern | Owner |
 |---------|-------|
-| Business workflows (strategic review, market analysis, budget approval, etc.) | **BusinessInfinity** |
-| Azure Functions scaffolding, HTTP/Service Bus triggers, auth | `aos-client-sdk` |
-| Agent lifecycle, perpetual orchestration, messaging, storage, monitoring | AOS |
-| Agent catalog (C-suite agents, capabilities) | RealmOfAgents |
+| ERPNext financial reports and source records | This repository |
+| Mapping returned values to canonical facts; scheduled reads and event thresholds/routing | External ingest runner/business agent |
+| ERPNext account permissions | ERPNext operator |
+| ERPNext storage and report execution | ERPNext |
 
-BusinessInfinity **knows nothing about agent internals**. It calls `start_orchestration` / `submit_orchestration` and lets AOS handle the rest.
+This server returns facts to its caller. It contains no event publisher, Service
+Bus integration, Mind writer, scheduler, or ingest runner.
+
+## Possibility Requirement Status
+
+| Requirement | State | Implementation and boundary |
+|-------------|-------|-----------------------------|
+| ERP5-1 — Read-only MCP finance facts for the mapped ingest runner | **Implemented at the source boundary** | `read_finance_facts` reads Balance Sheet and Profit and Loss Statement report rows plus submitted Budget records. Scheduling and canonical fact mapping belong to the external ingest runner. |
+| ERP5-2 — No events, Service Bus publishing, or Mind writes | **Satisfied** | The server has no such integration; it returns report values only. |
+| ERP5-3 — MVP tools are read-only and credentials have read access only | **Partially enforced** | Only the explicit read-only allowlist is registered. Operators must configure an ERPNext account with read-only permissions; this application cannot audit the account's server-side role grants. |
+| ERP5-4 — Each value carries source ID, unit/currency, and time; untypable values are missing | **Implemented** | `fact_source.py` emits `source_id`, numeric `value`, `unit`, `as_of`, and `missing`. Missing metadata or non-numeric report values produce `value: null`, never a numeric string. |
+| ERP5-5 — No dependency on retired repositories | **Satisfied** | Runtime dependencies and imports contain no `aos-client-sdk`, `aos-dispatcher`, or `realm-of-agents`. |
+| V-ERP5-1 — Mapped read returns typed, sourced, timed values without writes | **Covered by tests** | `tests/test_fact_source.py::test_erp5_1_mapped_financial_report_returns_typed_facts_without_writes` exercises report and company-currency reads. |
+| V-ERP5-2 — Write tools are absent from the MVP list | **Covered by tests** | `tests/test_fact_source.py::test_erp5_3_mvp_mcp_tool_list_is_read_only` checks the registered MCP tools. |
 
 ## Technology Stack
 
 | Component | Technology |
 |-----------|-----------|
-| Runtime | Python 3.10+ |
-| App framework | `aos-client-sdk[azure]` — `AOSApp` / `WorkflowRequest` |
-| Hosting | Azure Functions (provisioned by SDK) |
-| Messaging | Azure Service Bus (provisioned by SDK) |
-| Tests | `pytest` + `pytest-asyncio` |
-| Linter | `pylint` |
-| Build / deploy | `azure.yaml` (Azure Developer CLI) |
+| Runtime | Python 3.8+ (declared in `pyproject.toml`) |
+| MCP framework | `mcp` 1.x and FastMCP |
+| ERPNext access | `frappe-client` through `ERPNextClient` |
+| Configuration | Pydantic Settings and environment variables |
+| Tests | `pytest` |
+| Transport entry point | `python -m erpnext_mcp.server` (stdio MCP server) |
 
 ## Directory Structure
 
 ```
-business-infinity/
-├── src/
-│   └── business_infinity/
-│       ├── __init__.py
-│       └── workflows.py       # @app.workflow decorators — all business logic lives here
-├── tests/
-│   └── test_workflows.py      # pytest unit tests
-├── function_app.py            # Azure Functions entry point: app.get_functions()
-├── pyproject.toml             # Build config, dependencies, pytest settings
-└── azure.yaml                 # Azure Developer CLI deployment config
+erpnext_mcp/
+├── server.py                 # MCP tool registration and server entry point
+├── fact_source.py            # Finance report normalization and provenance
+├── config.py                 # ERPNext connection settings
+├── client/frappe_client.py   # ERPNext read/write API wrapper
+├── domains/                  # Existing ERPNext domain operations
+└── utils/                    # Field mapping and error response helpers
+tests/
+├── test_basic.py
+├── test_financial_reports.py
+└── test_fact_source.py       # ERP5 requirements and vectors
 ```
 
-## Core Patterns
+Write-oriented domain functions remain in the source for legacy use but are not
+registered as MCP tools in the read-only MVP.
 
-### Workflow Definition
+## Read-Only Fact Contract
 
-```python
-from aos_client import AOSApp, WorkflowRequest
+Call `read_finance_facts(source, company, from_date, to_date)`. Supported
+sources are `Balance Sheet`, `Profit and Loss Statement`, and submitted
+`Budget` records. The financial statements return ERPNext report totals; Budget
+records are read directly with pagination to preserve every matching record
+and its ID. For each row, the response includes the source record identifier,
+numeric value, currency/unit, and an as-of date. Rows without a numeric value or
+complete provenance are explicitly marked `missing`.
 
-app = AOSApp(name="business-infinity")
+The configured ERPNext user or API key must have read-only permissions. The
+server does not raise events, write to ERPNext, or publish to the Mind/Service
+Bus. The ingest runner owns schedules, fact mappings, thresholds, events, and
+routing.
 
-@app.workflow("workflow-name")
-async def my_workflow(request: WorkflowRequest) -> dict:
-    agents = await request.client.list_agents()
-    status = await request.client.start_orchestration(
-        agent_ids=[a.agent_id for a in agents],
-        purpose="Describe the perpetual goal",
-        context=request.body,
-    )
-    return {"orchestration_id": status.orchestration_id, "status": status.status.value}
-```
-
-### Perpetual Orchestrations
-
-All orchestrations are **perpetual and purpose-driven** — agents work toward the purpose indefinitely. There is no finite completion.
-
-```python
-status = await request.client.start_orchestration(
-    agent_ids=agent_ids,
-    purpose="Drive strategic review and continuous organisational improvement",
-    purpose_scope="C-suite strategic alignment and cross-functional coordination",
-    context=request.body,
-)
-```
-
-### C-Suite Agent Selection
-
-```python
-# Prefer explicit IDs; fall back to type-based selection
-all_agents = await client.list_agents()
-by_id = {a.agent_id: a for a in all_agents}
-selected = [by_id[aid] for aid in C_SUITE_AGENT_IDS if aid in by_id]
-```
-
-## Testing Workflow
+## Validation
 
 ```bash
-# Install dev dependencies
-pip install -e ".[dev]"
-
-# Run all tests
 pytest tests/ -v
-
-# Lint
-pylint src/business_infinity/
-
-# Specific test
-pytest tests/test_workflows.py -v -k "test_workflows_registered"
+pytest tests/test_fact_source.py -v
 ```
-
-**CI**: GitHub Actions runs `pytest` across Python 3.10, 3.11, and 3.12 on every push/PR to `main`.
-
-→ **CI workflow**: `.github/workflows/ci.yml`
-
-## Related Repositories
-
-| Repository | Role |
-|-----------|------|
-| [aos-client-sdk](https://github.com/ASISaga/aos-client-sdk) | Client SDK & App Framework |
-| [aos-dispatcher](https://github.com/ASISaga/aos-dispatcher) | AOS Orchestration API |
-| [aos-realm-of-agents](https://github.com/ASISaga/aos-realm-of-agents) | Agent catalog (C-suite) |
-| [aos-kernel](https://github.com/ASISaga/aos-kernel) | OS kernel |
-
-## Key Design Principles
-
-1. **Zero boilerplate** — No Azure Functions scaffolding in this repo
-2. **Purpose-driven** — Orchestrations are perpetual; describe *why*, not *how*
-3. **SDK-delegated** — All infrastructure concerns belong to `aos-client-sdk`
-4. **Business-only** — Only business logic lives here; no agent internals
 
 ## References
 
-→ **Agent framework**: `.github/specs/agent-intelligence-framework.md`  
-→ **Conventional tools**: `.github/docs/conventional-tools.md`  
+→ **Fact-source requirements**: `.github/specs/fact-source.md`
 → **Python coding standards**: `.github/instructions/python.instructions.md`  
-→ **Azure Functions patterns**: `.github/instructions/azure-functions.instructions.md`
+→ **Project and dependency metadata**: `pyproject.toml`, `requirements.txt`
