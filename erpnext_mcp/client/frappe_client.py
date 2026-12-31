@@ -151,8 +151,14 @@ class ERPNextClient:
         return result
     
     @handle_frappe_errors
-    def get_list(self, doctype: str, filters: Optional[Dict] = None, 
-                 fields: Optional[List[str]] = None, limit: int = 20) -> List[Dict[str, Any]]:
+    def get_list(
+        self,
+        doctype: str,
+        filters: Optional[Dict] = None,
+        fields: Optional[List[str]] = None,
+        limit: int = 20,
+        start: int = 0,
+    ) -> List[Dict[str, Any]]:
         """Get a list of documents.
         
         Args:
@@ -160,12 +166,22 @@ class ERPNextClient:
             filters: Filter conditions
             fields: Fields to fetch
             limit: Maximum number of records
+            start: Starting record offset
             
         Returns:
             List of documents
         """
         logger.info(f"Getting {doctype} list with filters: {filters}")
-        result = self.client.get_list(doctype, filters=filters, fields=fields, limit=limit)
+        list_options: Dict[str, Any] = {}
+        if fields is not None:
+            list_options["fields"] = fields
+        result = self.client.get_list(
+            doctype,
+            filters=filters,
+            limit_start=start,
+            limit_page_length=limit,
+            **list_options,
+        )
         return result
     
     @handle_frappe_errors

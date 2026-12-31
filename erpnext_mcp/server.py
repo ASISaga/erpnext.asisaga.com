@@ -2,7 +2,8 @@
 
 import logging
 import asyncio
-from typing import Any, Dict, List, Optional, Sequence
+from functools import wraps
+from typing import Any, Callable, Dict, List, Optional, Sequence
 from mcp.server.fastmcp import FastMCP
 from mcp.shared.exceptions import McpError
 from pydantic import BaseModel
@@ -20,6 +21,10 @@ from .domains.crm import CRMOperations
 from .domains.assets import AssetManagementOperations
 from .domains.support import SupportOperations
 from .domains.utilities import UtilitiesOperations
+from .fact_source import (
+    FINANCIAL_REPORT_FIELDS,
+    normalize_financial_report_rows,
+)
 from .utils.error_handling import ERPNextError, format_error_response
 
 
@@ -27,8 +32,59 @@ from .utils.error_handling import ERPNextError, format_error_response
 logging.basicConfig(level=getattr(logging, config.log_level))
 logger = logging.getLogger(__name__)
 
+READ_ONLY_TOOLS = frozenset(
+    {
+        "get_financial_statements",
+        "get_balance_sheet",
+        "get_profit_and_loss",
+        "get_income_statement",
+        "get_cash_flow_statement",
+        "get_trial_balance",
+        "get_general_ledger",
+        "get_purchase_receipts_list",
+        "get_delivery_notes_list",
+        "get_stock_balance",
+        "get_stock_report",
+        "get_item_prices",
+        "get_leave_applications_list",
+        "search_customers",
+        "search_suppliers",
+        "search_items",
+        "get_sales_orders_list",
+        "get_purchase_orders_list",
+        "get_invoices_list",
+        "get_work_orders_list",
+        "get_bom_list",
+        "search_leads",
+        "get_leads_list",
+        "get_opportunities_list",
+        "get_assets_list",
+        "search_assets",
+        "get_issues_list",
+        "search_issues",
+        "get_system_settings",
+        "get_document_permissions",
+        "read_finance_facts",
+    }
+)
+
+
+class ReadOnlyFastMCP(FastMCP):
+    """Register only tools explicitly approved for the read-only MVP."""
+
+    def tool(self, *args: Any, **kwargs: Any) -> Callable[..., Any]:
+        register_tool = super().tool(*args, **kwargs)
+
+        def register(func: Any) -> Any:
+            if func.__name__ not in READ_ONLY_TOOLS:
+                return func
+            return register_tool(func)
+
+        return register
+
+
 # Initialize MCP server
-app = FastMCP(name=config.server_name)
+app = ReadOnlyFastMCP(name=config.server_name)
 
 # Global ERPNext client and operations
 client: Optional[ERPNextClient] = None
@@ -74,6 +130,7 @@ def initialize_client():
 def handle_operation_error(func):
     """Decorator to handle operation errors and convert to MCP format."""
 
+    @wraps(func)
     def wrapper(*args, **kwargs):
         try:
             return func(*args, **kwargs)
@@ -86,6 +143,93 @@ def handle_operation_error(func):
             return format_error_response(error)
 
     return wrapper
+
+
+@app.tool()
+@handle_operation_error
+def read_finance_facts(
+    source: str,
+    company: str,
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Read financial report rows or budget records as sourced typed facts.
+
+    Args:
+        source: Balance Sheet, Profit and Loss Statement, or Budget
+        company: ERPNext company name
+        from_date: Optional start date (YYYY-MM-DD)
+        to_date: Optional end or as-of date (YYYY-MM-DD)
+    """
+    if source in FINANCIAL_REPORT_FIELDS:
+        if not from_date or not to_date:
+            raise ValueError(
+                "Financial statement sources require from_date and to_date"
+            )
+        report = client.execute_report(
+            source,
+            {
+                "company": company,
+                "from_date": from_date,
+                "to_date": to_date,
+                "periodicity": "Monthly",
+                "filter_based_on": "Date Range",
+            },
+        )
+        if not isinstance(report, dict) or report.get("error"):
+            message = (
+                report.get("message", "Financial report could not be read")
+                if isinstance(report, dict)
+                else "Financial report could not be read"
+            )
+            raise ERPNextError(message)
+        rows = report.get("result", [])
+        value_fields = FINANCIAL_REPORT_FIELDS[source]
+        as_of = to_date
+    elif source == "Budget":
+        filters = {"company": company, "docstatus": 1}
+        if from_date:
+            filters["budget_end_date"] = [">=", from_date]
+        if to_date:
+            filters["budget_start_date"] = ["<=", to_date]
+        budget_fields = [
+            "name",
+            "budget_amount",
+            "budget_start_date",
+            "budget_end_date",
+            "account",
+        ]
+        page_size = 100
+        rows = []
+        start = 0
+        while True:
+            page = client.get_list(
+                "Budget",
+                filters=filters,
+                fields=budget_fields,
+                limit=page_size,
+                start=start,
+            )
+            rows.extend(page)
+            if len(page) < page_size:
+                break
+            start += page_size
+        value_fields = ("budget_amount",)
+        as_of = ""
+    else:
+        raise ValueError(f"Unsupported financial fact source: {source}")
+
+    companies = client.get_list(
+        "Company",
+        filters={"name": company},
+        fields=["default_currency"],
+        limit=1,
+    )
+    currency = companies[0].get("default_currency") if companies else None
+    facts = normalize_financial_report_rows(
+        rows, value_fields, currency, as_of
+    )
+    return {"source": source, "facts": facts}
 
 
 # Accounting Tools
